@@ -52,7 +52,69 @@
 
 ## 6. Đối chiếu dự đoán, giải thích và lộ trình khắc phục
 
-- Đối chiếu 5 dự đoán ở mục 1 với kết quả sau khi chạy `python run.py all` (dự đoán nào đúng, nào lệch, và vì sao, dựa trên số đo từ dữ liệu `MSHV` của bạn): **Câu 1 — đúng:** trễ trung bình 26,79 ms < 33,3 ms nhưng 12,7 % khung vẫn rớt; trung bình che mất đuôi phân phối ở cảnh đông người. **Câu 2 — đúng một phần:** `EgoMLP` đứng hạng 1 vòng hở (ADE 0,031 m) và tụt hạng ở vòng kín như dự đoán, nhưng không "đâm hàng loạt": nó xuống hạng 3 (score 0,77, va chạm 8,3 %) và vẫn hơn `PercMLP` và `ConstVel`. Lý do: thành phần `−0,16·(v − 0,35)` học từ log làm nó giảm tốc đều suốt hành trình, nên khi người đi bộ cắt ngang nó thường đã chậm; dù vậy 8,3 % va chạm vẫn đủ loại nó. **Câu 3 — đúng:** ở replay cứng `SafeRule` bị đâm đuôi 60/60 lượt, chuyển sang reactive còn 0 — toàn bộ là va chạm giả. **Câu 4 — đúng:** cận trên 95 % = 9,5 %, xa ngưỡng 1 %. **Câu 5 — sai:** ADE của `PercMLP_plus` (0,557 m) THẤP hơn `PercMLP` (0,863 m). Tôi đã giả định khác biệt giữa hai mô hình chủ yếu ở cú phanh khẩn cấp, nhưng 80 cửa sổ log đều là cảnh êm (vật cản cách 2,5–4,6 m, đi 0,6–1,2 m/s). Trong các cảnh này `PercMLP` (khoảng hở mục tiêu 1,45 m) tăng tốc áp sát, lệch xa người lái vốn chỉ trôi chậm; `PercMLP_plus` giữ khoảng hở lớn hơn (1,15 + 0,75·v) nên ít tăng tốc và gần người lái hơn. Kết luận chung vẫn đứng vững: `PercMLP_plus` chỉ hạng 4/5 vòng hở nhưng hạng 1 vòng kín, nên L2 vòng hở không đo được an toàn.
-- Giải thích vì sao phát lại cứng (`replay`) có thể loại nhầm cả planner an toàn, và giới hạn lực phanh của `PercMLP` ảnh hưởng thế nào đến kết quả: Replay cứng giữ xe phía sau chạy đúng tốc độ đã ghi; một planner an toàn phanh sớm hơn người lái gốc sẽ bị xe sau "đâm" vì xe đó không biết phản ứng. Kết quả: `SafeRule` — planner an toàn nhất của v1 — bị tính 60/60 va chạm, tức càng phanh sớm càng bị phạt và cổng sẽ chọn nhầm planner liều. Chỉ khi dùng tác nhân phản ứng (IDM) mới thấy 0 va chạm. Với `PercMLP`, trần phanh −0,68 m/s² (học vẹt từ log êm) khiến quãng phanh ở 1,85 m/s ≈ 2,5 m cộng thêm quãng đi trong thời gian trễ; mọi ô trên lưới cắt ngang 1,4–3,4 m đều va chạm (crash rate 1,00) và `gap_crit` = ∞ ở mọi mức trễ. Đây là lỗi năng lực (không đủ lực phanh), không phải lỗi độ trễ — DAgger nâng trần lên −2,35 m/s² đưa tỷ lệ này về 0.
-- Giải thích vì sao 90 đoạn log tự nhiên chỉ phủ chưa tới nửa miền vận hành, và ý nghĩa của số cặp bất đồng (`discordant_pairs`): Log tự nhiên dồn vào các tình huống thường ngày (khoảng hở vừa, tốc độ trung bình); các ô nguy hiểm như khoảng hở nhỏ + tốc độ cao hiếm khi xảy ra nên trống. Độ phủ đo bằng số ô có dữ liệu chứ không bằng số đoạn log, nên 90 đoạn chỉ phủ 9/20 ô (45 %); 11 ô còn lại phải dựng bằng mô phỏng hoặc thu có chủ đích. Về cặp bất đồng: khi chạy v1 và v2 trên cùng 60 kịch bản, 50 cặp cùng đạt, 0 cặp cùng trượt — chúng không phân biệt được hai bản. Thông tin nằm ở 10 cặp bất đồng: 9 ca v2 cứu được và 1 ca v2 làm hỏng mà v1 đạt. Mức cải thiện ròng +13,3 % dựa trên 10 ca nên phải mở log từng ca để hiểu, đặc biệt ca hồi quy duy nhất — đó là lỗi mới mà v2 đưa vào.
-- Lộ trình khắc phục đề xuất trước lần phát hành tiếp theo (cần thu thêm dữ liệu lát cắt nào, chạy thử song song ở chế độ bóng *shadow mode* ra sao, và khi nào mới cần lo về độ trễ truyền lệnh): (1) **Dữ liệu:** nút thắt là `perception`, và lát `day_occluded` tụt 6,4 điểm Recall → ưu tiên thu và gán nhãn cảnh góc tường che khuất ban ngày (người/xe đạp lao ra từ góc), cùng cảnh đông người (nơi trễ khung vọt quá 33,3 ms); dựng mô phỏng cho 11 ô miền vận hành còn trống, nhất là khoảng hở < 1,8 m ở tốc độ > 1,6 m/s. Đưa vấn đề trễ về Buổi 05: tối ưu suy luận `det-v2` sao cho p99 < 33,3 ms (bản staged patch đã đạt 0,5 % rớt khung). (2) **Shadow mode:** chạy `v2_staged_patch` song song trên cả 20 robot trong khoảng 2 tuần, v1 vẫn cầm lái; ghi mọi lần lệnh hai bản khác nhau quá ngưỡng (ví dụ |Δa| > 0,5 m/s²) và mọi lần TTC mà v2 "dự định" < 1 s; xem lại thủ công từng ca bất đồng. Chỉ khi số ca nguy hiểm của v2 không vượt v1 mới chuyển sang canary 2 → 5 → 20 robot, kèm điều kiện rollback tự động. (3) **Độ trễ truyền lệnh:** hiện chưa phải vấn đề (đường cong phẳng, lưới an toàn tới 300 ms). Chỉ cần lo khi trễ đầu-cuối thực đo vượt khoảng 300 ms, khi tăng tốc độ hành trình, khi khoảng hở cắt ngang < 1,4 m, hoặc khi mặt đường ướt làm giảm lực phanh — lúc đó phải mở rộng lưới stress (trễ, khoảng hở, hệ số phanh) trước khi tin R6.
+### 6.1. Đối chiếu 5 dự đoán ở mục 1 với kết quả sau khi chạy `python run.py all` (dự đoán nào đúng, nào lệch, và vì sao, dựa trên số đo từ dữ liệu `MSHV` của bạn)
+
+| # | Dự đoán | Kết quả đo được | Đánh giá |
+|---|---|---|---|
+| 1 | Rớt khung không bằng 0 % | Trễ trung bình 26,79 ms nhưng **12,7 %** khung vẫn bị rớt | Đúng |
+| 2 | `EgoMLP` hạng cao trên log, đâm khi tự lái | Hạng 1 trên log (ADE 0,031 m), xuống **hạng 3** khi tự lái, va chạm **8,3 %** | Đúng một phần |
+| 3 | Replay cứng gây va chạm đuôi giả | `SafeRule` bị đâm đuôi **60/60** lượt ở replay, **0/60** ở reactive | Đúng |
+| 4 | 0/30 lượt chưa đủ chứng minh < 1 % | Cận trên 95 % = **9,5 %** | Đúng |
+| 5 | DAgger làm L2 vòng hở **tăng** | L2 lại **giảm**: `PercMLP_plus` 0,557 m < `PercMLP` 0,863 m | Sai |
+
+**Vì sao câu 2 chỉ đúng một phần?** Tôi nghĩ `EgoMLP` sẽ đâm rất nhiều vì nó không nhìn thấy vật cản. Thực tế nó chỉ đâm 8,3 %. Lý do: công thức của nó luôn tự giảm tốc nhẹ (thói quen học từ log), nên tới lúc người đi bộ lao ra thì robot thường đã đi chậm. Nhưng 8,3 % vẫn là quá nguy hiểm, nên kết luận "điểm trên log đẹp không có nghĩa là lái an toàn" vẫn đúng.
+
+**Vì sao câu 5 sai?** Tôi tưởng điểm khác nhau giữa hai mô hình nằm ở cú phanh gấp. Nhưng khi xem cách sinh dữ liệu, 80 đoạn log dùng để chấm vòng hở **toàn là cảnh êm**: vật cản ở xa (2,5–4,6 m) và đang đi. Trong cảnh êm:
+- `PercMLP` muốn bám sát vật cản tới 1,45 m nên **tăng tốc**, lệch xa người lái thật (người chỉ trôi chậm), dẫn tới sai số lớn.
+- `PercMLP_plus` giữ khoảng cách xa hơn nên **ít tăng tốc** và gần người lái hơn, dẫn tới sai số nhỏ hơn.
+
+Bài học vẫn giữ nguyên: `PercMLP_plus` chỉ **hạng 4/5** trên log nhưng **hạng 1** khi tự lái. Thứ hạng trên log không nói lên độ an toàn.
+
+### 6.2. Giải thích vì sao phát lại cứng (`replay`) có thể loại nhầm cả planner an toàn, và giới hạn lực phanh của `PercMLP` ảnh hưởng thế nào đến kết quả
+
+**Replay cứng loại nhầm planner an toàn.** Ở chế độ replay, xe đẩy phía sau chỉ chạy lại đúng tốc độ đã ghi trong log, giống một đoạn phim quay sẵn. Khi robot phanh sớm hơn người lái gốc để tránh người đi bộ, xe phía sau **không biết** và đâm vào đuôi robot.
+- Kết quả: `SafeRule`, planner an toàn nhất, bị tính **60/60** va chạm.
+- Nghĩa là: planner càng cẩn thận thì càng bị phạt, còn planner liều lại trông có vẻ tốt.
+- Khi cho xe phía sau biết phanh (reactive), số va chạm về **0**. Vậy cả 60 va chạm đều là **giả**, do cách mô phỏng chứ không phải lỗi của planner.
+
+**Trần phanh của `PercMLP`.** `PercMLP` học từ log lái êm, nơi người lái hầu như không bao giờ phanh mạnh, nên nó chỉ biết phanh tối đa **−0,68 m/s²**.
+- Ở tốc độ 1,85 m/s, robot cần khoảng **2,5 m** mới dừng được, chưa tính quãng đi thêm trong thời gian trễ.
+- Vì vậy trên lưới thử nghiệm (người lao ra cách 1,4–3,4 m), `PercMLP` đâm ở **cả 30/30 ô**.
+- Đây là lỗi **không đủ lực phanh**, không phải lỗi độ trễ. Sau khi huấn luyện thêm bằng DAgger, `PercMLP_plus` phanh được tới −2,35 m/s² và **không đâm ô nào**.
+
+### 6.3. Giải thích vì sao 90 đoạn log tự nhiên chỉ phủ chưa tới nửa miền vận hành, và ý nghĩa của số cặp bất đồng (`discordant_pairs`)
+
+**Vì sao 90 đoạn log chỉ phủ 9/20 ô (45 %)?** Miền vận hành được chia thành lưới 20 ô theo khoảng hở × tốc độ. Log tự nhiên ghi lại những gì **thường xảy ra**, tức các tình huống bình thường, nên 90 đoạn log dồn hết vào 9 ô. Các ô nguy hiểm (người lao ra rất gần, robot chạy nhanh) hiếm khi xảy ra nên **không có đoạn log nào**. Trên dữ liệu của tôi, mọi ô có khoảng hở dưới 3,4 m và mọi ô có tốc độ trên 2 m/s đều trống, đúng là vùng nguy hiểm nhất. Muốn kiểm tra các ô này thì phải **tự dựng kịch bản bằng mô phỏng**, không thể chờ log.
+
+**Ý nghĩa của 10 cặp bất đồng.** Chạy v1 và v2 trên **cùng 60 kịch bản** rồi so từng cặp:
+
+| | v2 đạt | v2 trượt |
+|---|---|---|
+| **v1 đạt** | 50 | **1** |
+| **v1 trượt** | **9** | 0 |
+
+- 50 cặp cả hai cùng đạt **không cho biết bản nào tốt hơn**.
+- Thông tin thật nằm ở **10 cặp bất đồng**: v2 cứu được 9 ca mà v1 hỏng, nhưng làm hỏng 1 ca mà v1 đạt.
+- Vì kết luận "v2 tốt hơn" chỉ dựa trên 10 ca này, phải **mở log xem từng ca**, đặc biệt ca v2 làm hỏng, vì đó là lỗi mới mà v2 mang vào.
+
+### 6.4. Lộ trình khắc phục đề xuất trước lần phát hành tiếp theo (cần thu thêm dữ liệu lát cắt nào, chạy thử song song ở chế độ bóng *shadow mode* ra sao, và khi nào mới cần lo về độ trễ truyền lệnh)
+
+**Bước 1: Thu thêm dữ liệu.** Oracle cho thấy nút thắt là **bộ nhận thức**, nên ưu tiên:
+- Cảnh **góc tường che khuất ban ngày** (`day_occluded`), nơi Recall bị tụt 6,4 điểm.
+- Cảnh **đông người**, nơi độ trễ từng khung vượt 33,3 ms.
+- Dựng mô phỏng cho **11 ô còn trống**, nhất là người lao ra gần (dưới 1,8 m) khi robot chạy nhanh (trên 1,6 m/s).
+
+**Bước 2: Tăng tốc bộ nhận thức.** Tối ưu `det-v2` để gần như mọi khung (p99) xử lý xong dưới 33,3 ms. Bản `v2_staged_patch` đã làm được: chỉ rớt 0,5 % khung.
+
+**Bước 3: Chạy bóng (shadow mode) khoảng 2 tuần.**
+- Cài v2 lên cả 20 robot nhưng **v1 vẫn cầm lái**; v2 chỉ tính toán và ghi lại.
+- Ghi lại mọi lần v2 ra lệnh khác v1 quá nhiều (lệch hơn 0,5 m/s²) hoặc v2 định đi sát vật cản (TTC dưới 1 s).
+- Xem lại từng ca. Nếu v2 không nguy hiểm hơn v1, mới cho v2 lái thật trên 2 robot, rồi 5, rồi 20, kèm điều kiện tự động quay về v1 khi có sự cố.
+
+**Bước 4: Khi nào mới cần lo về độ trễ truyền lệnh?** Hiện tại **chưa cần**. Thêm 200 ms trễ không làm thay đổi kết quả, và lưới CP3 cho thấy `PercMLP_plus` vẫn an toàn tới 300 ms. Chỉ cần lo khi:
+- độ trễ thực đo vượt khoảng **300 ms**;
+- robot được cho **chạy nhanh hơn**;
+- người có thể lao ra **gần hơn 1,4 m**;
+- **đường ướt** làm phanh yếu đi.
+
+Khi đó phải mở rộng phép thử độ trễ ra các điều kiện này trước khi tin quy tắc R6.
